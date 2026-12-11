@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>학급 물품 대여</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; background: #f4f6f8; color: #222; }
+  header { background: #1f6f54; color: #fff; padding: 16px; }
+  header h1 { margin: 0; font-size: 20px; }
+  main { max-width: 720px; margin: 0 auto; padding: 16px; }
+  .box { background: #fff; border-radius: 10px; padding: 14px; margin-bottom: 14px; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+  .form { display: flex; gap: 8px; flex-wrap: wrap; }
+  input, select, button { font-size: 15px; padding: 8px; border: 1px solid #ccc; border-radius: 6px; }
+  input { flex: 1; min-width: 120px; }
+  button { background: #1f6f54; color: #fff; border: none; cursor: pointer; }
+  button.return { background: #c0392b; }
+  .item { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid #eee; gap: 8px; }
+  .item:last-child { border-bottom: none; }
+  .sub { font-size: 13px; color: #777; }
+  .busy { color: #c0392b; font-size: 13px; }
+  #msg { padding: 10px; border-radius: 6px; margin-bottom: 14px; display: none; }
+  #msg.ok { display: block; background: #e3f5ec; color: #1f6f54; }
+  #msg.err { display: block; background: #fdecea; color: #c0392b; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  td, th { padding: 6px; border-bottom: 1px solid #eee; text-align: left; }
+</style>
+</head>
+<body>
+<header><h1>학급 물품 대여</h1></header>
+<main>
+  <div id="msg"></div>
+
+  <div class="box">
+    <h3>빌리는 사람</h3>
+    <div class="form">
+      <input id="name" placeholder="교사 이름" maxlength="20">
+      <select id="grade"></select>
+      <select id="classNo"></select>
+    </div>
+  </div>
+
+  <div class="box">
+    <h3>물품 목록</h3>
+    <div id="items">불러오는 중...</div>
+  </div>
+
+  <div class="box">
+    <h3>최근 대여 기록</h3>
+    <table>
+      <thead><tr><th>물품</th><th>이름</th><th>대여</th><th>반납</th></tr></thead>
+      <tbody id="history"></tbody>
+    </table>
+  </div>
+</main>
+
+<script>
+// ↓↓↓ 이 두 줄만 내 값으로 바꾸기 ↓↓↓
+const SUPABASE_URL = 'https://mpirvarshfxxiylycnyb.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_s8bJQp0MN8xSJspNABImsw_Df8KnQMW';
+
+const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt = (t) => t ? new Date(t).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '-';
+
+for (let i = 1; i <= 6; i++) $('grade').innerHTML += `<option value="${i}">${i}학년</option>`;
+for (let i = 1; i <= 15; i++) $('classNo').innerHTML += `<option value="${i}">${i}반</option>`;
+
+function show(text, ok) {
+  $('msg').textContent = text;
+  $('msg').className = ok ? 'ok' : 'err';
+}
+
+function explain(error) {
+  const map = {
+    '23505': '이미 대여 중인 물품입니다.',
+    '23514': '입력값을 확인해 주세요.',
+    '23503': '없는 물품입니다.',
+    '42501': '권한이 없습니다. 정책을 확인해 주세요.'
+  };
+  return map[error.code] || ('오류: ' + error.message);
+}
+
+async function load() {
+  const { data: items, error: e1 } = await db.from('items').select('*').order('id');
+  const { data: loans, error: e2 } = await db.from('loans').select('*, items(name)').order('borrowed_at', { ascending: false }).limit(30);
+  if (e1 || e2) { show(explain(e1 || e2), false); return; }
+
+  const active = {};
+  loans.filter(l => !l.returned_at).forEach(l => active[l.item_id] = l);
+
+  $('items').innerHTML = items.map(it => {
+    const l = active[it.id];
+    return `<div class="item">
+      <div>
+        <b>${esc(it.name)}</b> <span class="sub">${esc(it.location)}</span><br>
+        ${l ? `<span class="busy">대여 중: ${esc(l.borrower_name)} (${l.grade}학년 ${l.class_no}반)</span>`
+            : `<span class="sub">대여 가능</span>`}
+      </div>
+      ${l ? `<button class="return" onclick="giveBack(${l.id})">반납</button>`
+          : `<button onclick="borrow(${it.id})">대여</button>`}
+    </div>`;
+  }).join('');
+
+  $('history').innerHTML = loans.slice(0, 10).map(l =>
+    `<tr><td>${esc(l.items?.name)}</td><td>${esc(l.borrower_name)}</td><td>${fmt(l.borrowed_at)}</td><td>${l.returned_at ? fmt(l.returned_at) : '대여 중'}</td></tr>`
+  ).join('') || '<tr><td colspan="4">기록이 없습니다.</td></tr>';
+}
+
+async function borrow(itemId) {
+  const name = $('name').value.trim();
+  if (!name) { show('교사 이름을 입력해 주세요.', false); return; }
+  const { error } = await db.from('loans').insert({
+    item_id: itemId,
+    borrower_name: name,
+    grade: Number($('grade').value),
+    class_no: Number($('classNo').value)
+  });
+  if (error) show(explain(error), false); else show('대여 완료!', true);
+  load();
+}
+
+async function giveBack(loanId) {
+  if (!confirm('반납 처리할까요?')) return;
+  const { error } = await db.from('loans').update({ returned_at: new Date().toISOString() }).eq('id', loanId);
+  if (error) show(explain(error), false); else show('반납 완료!', true);
+  load();
+}
+
+load();
+</script>
+</body>
+</html>
